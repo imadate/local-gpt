@@ -7,7 +7,10 @@ dependencies = [
     "ddgs>=9.16.1",
     "fastapi>=0.162.5",
     "httpx>=0.28.1",
+    "langchain-ollama>=1.1.0",
+    "langgraph>=1.2.24",
     "openai>=3.57.0",
+    "pyyaml>=6.0.4",
     "uvicorn[standard]>=0.54.0",
 ]
 

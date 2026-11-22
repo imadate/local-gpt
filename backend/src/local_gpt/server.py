@@ -1,4 +1,6 @@
 import json
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -8,9 +10,16 @@ from pydantic import BaseModel
 
 import httpx
 
-from .agent import BASE_URL, MODEL, run_agent
+from . import config
+from .agent import run_agent, warm_up
 
-app = FastAPI(title="Local GPT")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    threading.Thread(target=warm_up, args=(config.default_model(),), daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Local GPT", lifespan=lifespan)
 
 
 class Message(BaseModel):
@@ -19,26 +28,41 @@ class Message(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    messages: list[Message]
+    thread_id: str
+    messages: list[Message] = []  # starts a turn
+    resume: str | None = None  # the user's answer to an `ask` event; continues that turn
     model: str | None = None
 
 
 @app.get("/api/models")
 def models():
-    """List locally installed models (Ollama); fall back to the default."""
+    """Installed Ollama models that config.yaml has not disabled."""
     try:
-        r = httpx.get(BASE_URL.removesuffix("/v1") + "/api/tags", timeout=5)
+        r = httpx.get(config.server()["base_url"] + "/api/tags", timeout=5)
         names = [m["name"] for m in r.json().get("models", [])]
     except Exception:
         names = []
-    return {"default": MODEL, "models": names or [MODEL]}
+    names = [n for n in names if config.is_enabled(n)]
+    default = config.default_model(names)
+    return {"default": default, "models": names or [default]}
+
+
+class WarmupRequest(BaseModel):
+    model: str
+
+
+@app.post("/api/warmup")
+def warmup(req: WarmupRequest):
+    """Fire-and-forget: preload `model` and its prompt prefix (called when the user picks a model)."""
+    threading.Thread(target=warm_up, args=(req.model,), daemon=True).start()
+    return {"ok": True}
 
 
 @app.post("/api/chat")
 def chat(req: ChatRequest):
     def events():
         try:
-            for ev in run_agent([m.model_dump() for m in req.messages], req.model):
+            for ev in run_agent(req.thread_id, [m.model_dump() for m in req.messages], req.resume, req.model):
                 yield f"data: {json.dumps(ev)}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"

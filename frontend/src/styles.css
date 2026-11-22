@@ -79,3 +79,14 @@ textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent
 .hint { text-align: center; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
 
 @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } aside { display: none; } }
+
+.ask { border: 1px solid var(--border, #444); border-radius: 12px; padding: 12px 14px; margin: 8px 0; }
+.ask-q { font-weight: 600; }
+.ask-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ask-options button { border: 1px solid var(--border, #444); background: transparent; color: inherit; border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+.ask-options button:hover { background: rgba(127, 127, 127, 0.15); }
+.ask-hint { margin-top: 8px; font-size: 0.85em; opacity: 0.6; }
+.ask-a { margin-top: 8px; opacity: 0.85; }
+.ask-a::before { content: "↳ "; }
+
+.cached { margin-top: 6px; font-size: 12px; color: var(--muted); }

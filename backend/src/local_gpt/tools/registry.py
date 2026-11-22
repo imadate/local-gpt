@@ -3,25 +3,17 @@
 import inspect
 from collections.abc import Callable
 
-REGISTRY: dict[str, Callable[..., str]] = {}
-SCHEMAS: list[dict] = []
+from langchain_core.tools import BaseTool, StructuredTool
 
-_JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
+TOOLS: list[BaseTool] = []
+BY_NAME: dict[str, BaseTool] = {}
 
 
 def tool(fn: Callable[..., str]) -> Callable[..., str]:
-    """Register `fn`; its docstring is the description and its type hints build the schema."""
-    props, required = {}, []
-    for name, p in inspect.signature(fn).parameters.items():
-        props[name] = {"type": _JSON_TYPES.get(p.annotation, "string")}
-        if p.default is inspect.Parameter.empty:
-            required.append(name)
-    REGISTRY[fn.__name__] = fn
-    SCHEMAS.append({"type": "function", "function": {
-        "name": fn.__name__,
-        "description": inspect.cleandoc(fn.__doc__ or ""),
-        "parameters": {"type": "object", "properties": props, "required": required},
-    }})
+    """Register `fn` as a LangChain tool; its docstring is the description, type hints build the schema."""
+    t = StructuredTool.from_function(fn, name=fn.__name__, description=inspect.cleandoc(fn.__doc__ or ""))
+    TOOLS.append(t)
+    BY_NAME[t.name] = t
     return fn
 
 

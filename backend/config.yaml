@@ -1,0 +1,86 @@
+# Local GPT settings. Edit and save: changes apply to the next message (no restart needed).
+# If this file has a syntax error while the server is running, the previous settings stay active.
+
+base_url: http://localhost:11434     # Ollama server
+default_model: qwen3:8b              # pre-selected in the UI (if enabled and installed)
+
+# Applied to every model unless a `models:` entry overrides it.
+defaults:
+  enabled: true
+  system_prompt: |
+    You are Local GPT, a helpful assistant with tools. Think step by step.
+    Use web_search/fetch_url for anything current or uncertain, and run_python for
+    math, data, or verifying code. Cite sources by URL when you use the web.
+    If the request is genuinely ambiguous or lacks a detail you cannot reasonably assume, call
+    ask_user with one short question (add options when the choices are obvious) instead of guessing;
+    never ask about things you can decide yourself or look up.
+    Format answers in Markdown.
+
+  # Sampling. Leave a value out (or null) to use the model's own default.
+  temperature: 0.7
+  top_p: 0.9
+  top_k: null
+  repeat_penalty: null
+  seed: null            # set a number for reproducible answers
+  stop: null            # e.g. ["###"]
+  num_ctx: 8192         # context window in tokens (bigger = more memory)
+  num_predict: null     # max tokens per reply (null = unlimited)
+  keep_alive: 30m       # how long Ollama keeps the model loaded; also what makes prompt caching work
+  warmup: true          # pre-evaluate system prompt + tools when the server starts / you pick the model
+
+  # Thinking (shown in the collapsible "Thinking…" section).
+  #   on   = always think          off  = never think (only on models that can really switch it off)
+  #   auto = think only for hard questions (see auto_think), skip it for chit-chat and after tool results
+  # Models without thinking support ignore this.
+  reasoning: auto
+  auto_think:
+    min_chars: 300                      # messages longer than this count as hard
+    keywords: [why, how, explain, prove, derive, calculate, solve, debug, fix, compare, plan,
+               design, algorithm, optimize, implement, refactor, analyze, step by step]
+
+  # Tools the model may use. Remove one to disable it; use [] for a model without tool support.
+  tools: [web_search, fetch_url, run_python, ask_user]
+  max_steps: 8          # model<->tool rounds per message before stopping
+
+# Response cache: replays a stored answer instead of running the model. Only a chat's FIRST message is
+# cached (later ones depend on the conversation). Answers that asked you a question, failed, or came from
+# time-sensitive questions (see skip_keywords) are never stored. Changing any setting of a model (prompt,
+# temperature, ...) automatically stops its old entries from matching.
+cache:
+  enabled: true
+  ttl_hours: 168                  # how long a normal answer is reused
+  max_entries: 500
+  semantic: true                  # also match rephrased questions ("who is modi" ~ "tell me about modi")
+  embedding_model: nomic-embed-text   # `ollama pull nomic-embed-text`; without it only exact repeats hit
+  # 0-1. Measured with nomic-embed-text: same-intent pairs scored 0.83-0.95, different-intent 0.39-0.83.
+  # Higher = stricter (fewer wrong answers, fewer hits). Lower it only if paraphrases keep missing.
+  similarity_threshold: 0.88
+  short_ttl_tools: [web_search, fetch_url]   # answers that used these expire sooner (web facts go stale)
+  short_ttl_hours: 24
+  skip_keywords: [today, tonight, now, current, currently, latest, recent, news, this week, this month,
+                  this year, right now, weather, price, score, time, date]
+  # path: data/cache.db           # where entries are stored (relative to this file)
+
+# Per-model overrides. Keys are matched against the Ollama model name, in order, later ones win:
+#   "qwen3:8b"  exact name      "qwen3"  every tag of qwen3      "qwen3*" / "*-instruct*"  glob pattern
+models:
+  qwen3:                       # Qwen's recommended thinking-mode sampling
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+  "qwen3:8b":
+    reasoning: auto              # try `auto` here for faster answers on easy questions
+  "qwen3:4b-instruct*":        # non-thinking build: answers directly, so it is the fastest option
+    temperature: 0.7           # Qwen's recommended sampling for the instruct-2507 models
+    top_p: 0.8
+    top_k: 20
+  gpt-oss:
+    temperature: 1.0
+    top_p: 1.0
+  "llama3.2:3b":
+    tools: [web_search, fetch_url, ask_user]
+  # --- disabling a model hides it from the UI and rejects requests to it ---
+  # "qwen2.5:3b":
+  #   enabled: false
+  # "*:cloud":                 # e.g. hide every cloud-hosted model
+  #   enabled: false

@@ -18,8 +18,25 @@ function Details({ summary, running, children }) {
   );
 }
 
-function Part({ part, streaming }) {
+function Ask({ part, onAnswer }) {
+  const waiting = part.answer === undefined;
+  return (
+    <div className="ask">
+      <div className="ask-q">{part.question}</div>
+      {waiting && onAnswer && part.options.length > 0 && (
+        <div className="ask-options">
+          {part.options.map((o) => <button key={o} onClick={() => onAnswer(o)}>{o}</button>)}
+        </div>
+      )}
+      {waiting ? <div className="ask-hint">Type your answer below</div> : <div className="ask-a">{part.answer}</div>}
+    </div>
+  );
+}
+
+function Part({ part, streaming, onAnswer }) {
+  if (part.type === "ask") return <Ask part={part} onAnswer={onAnswer} />;
   if (part.type === "text") return <Markdown>{part.text}</Markdown>;
+  // Collapsed like the web-search steps: "Thinking…" while streaming, click to read the text.
   if (part.type === "reasoning")
     return <Details summary={streaming ? "Thinking…" : "Thought process"} running={streaming}><pre>{part.text}</pre></Details>;
   const label = (TOOL_LABEL[part.name] || (() => part.name))(part.args);
@@ -32,7 +49,7 @@ function Part({ part, streaming }) {
   );
 }
 
-export default function Message({ msg, streaming }) {
+export default function Message({ msg, streaming, onAnswer }) {
   if (msg.role === "user")
     return <div className="row user"><div className="bubble">{msg.content}</div></div>;
 
@@ -42,9 +59,10 @@ export default function Message({ msg, streaming }) {
       <div className="avatar">✦</div>
       <div className="content">
         {msg.parts.map((p, i) => (
-          <Part key={i} part={p} streaming={streaming && i === last} />
+          <Part key={i} part={p} streaming={streaming && i === last} onAnswer={onAnswer} />
         ))}
         {streaming && msg.parts.length === 0 && <span className="spinner" />}
+        {msg.cached && <div className="cached">⚡ Answered from cache{msg.cached === "semantic" ? " (similar question)" : ""}</div>}
         {msg.error && <div className="err">{msg.error}</div>}
       </div>
     </div>

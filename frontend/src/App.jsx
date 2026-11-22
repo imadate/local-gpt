@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getModels, streamChat } from "./api.js";
+import { getModels, streamChat, warmup } from "./api.js";
 import { useStore } from "./store.js";
 import Message from "./Message.jsx";
 
@@ -20,11 +20,26 @@ function applyEvent(msg, ev) {
     const type = ev.type === "token" ? "text" : "reasoning";
     if (last?.type === type) parts[parts.length - 1] = { ...last, text: last.text + ev.text };
     else parts.push({ type, text: ev.text });
+  } else if (ev.type === "cache") {
+    return { ...msg, parts, cached: ev.kind };
+  } else if (ev.type === "think_close") {
+    // A </think> arrived with no opener: the text streamed so far in this reply was thinking.
+    if (last?.type === "text") {
+      parts.pop();
+      const prev = parts[parts.length - 1];
+      if (prev?.type === "reasoning") parts[parts.length - 1] = { ...prev, text: prev.text + last.text };
+      else parts.push({ type: "reasoning", text: last.text });
+    }
   } else if (ev.type === "tool_call") {
     parts.push({ type: "tool", id: ev.id, name: ev.name, args: ev.args });
   } else if (ev.type === "tool_result") {
     const i = parts.findIndex((p) => p.id === ev.id);
     if (i >= 0) parts[i] = { ...parts[i], output: ev.output };
+  } else if (ev.type === "ask") {
+    parts.push({ type: "ask", question: ev.question, options: ev.options || [] });
+  } else if (ev.type === "answer") {
+    const i = parts.map((p) => p.type).lastIndexOf("ask");
+    if (i >= 0) parts[i] = { ...parts[i], answer: ev.text };
   } else if (ev.type === "error") {
     return { ...msg, parts, error: ev.message };
   }
@@ -38,22 +53,40 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [sidebar, setSidebar] = useState(true);
   const abortRef = useRef(null);
-  const bottomRef = useRef(null);
+  const mainRef = useRef(null);
+  const stickRef = useRef(true); // follow new text only while the user is at the bottom
 
   const chat = state.chats.find((c) => c.id === state.activeId);
   const messages = chat?.messages || [];
   const model = state.model || models[0] || "";
 
+  // Load installed models; if the backend isn't up yet, keep retrying instead of leaving the list empty.
   useEffect(() => {
-    getModels()
-      .then(({ models, default: def }) => {
-        setModels(models);
-        setState((s) => (s.model && models.includes(s.model) ? s : { ...s, model: models.includes(def) ? def : models[0] }));
-      })
-      .catch(() => {});
+    let timer, stopped = false;
+    const load = () =>
+      getModels()
+        .then(({ models, default: def }) => {
+          if (stopped) return;
+          setModels(models);
+          setState((s) => (s.model && models.includes(s.model) ? s : { ...s, model: models.includes(def) ? def : models[0] }));
+        })
+        .catch(() => { if (!stopped) timer = setTimeout(load, 3000); });
+    load();
+    return () => { stopped = true; clearTimeout(timer); };
   }, [setState]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  useEffect(() => { if (model && models.includes(model)) warmup(model); }, [model, models]);
+
+  // Follow streaming text, but stop as soon as the user scrolls up; resume when they return to the bottom.
+  const onScroll = () => {
+    const el = mainRef.current;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+  useEffect(() => {
+    const el = mainRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+  useEffect(() => { stickRef.current = true; }, [state.activeId]); // opening a chat starts at the bottom
 
   const updateChat = (id, fn) =>
     setState((s) => ({ ...s, chats: s.chats.map((c) => (c.id === id ? fn(c) : c)) }));
@@ -62,32 +95,51 @@ export default function App() {
   const deleteChat = (id) =>
     setState((s) => ({ ...s, chats: s.chats.filter((c) => c.id !== id), activeId: s.activeId === id ? null : s.activeId }));
 
-  async function send() {
-    const text = input.trim();
+  async function send(override) {
+    const text = (override ?? input).trim();
     if (!text || busy) return;
 
+    const pending = chat?.pending; // an `ask` is waiting: this message is the answer
     let id = state.activeId;
-    const userMsg = { id: uid(), role: "user", content: text };
-    const botMsg = { id: uid(), role: "assistant", parts: [] };
-    const history = [...messages, userMsg];
+    let botId, body;
 
-    if (!chat) {
-      id = uid();
-      const title = text.length > 40 ? text.slice(0, 40) + "…" : text;
-      setState((s) => ({ ...s, activeId: id, chats: [{ id, title, messages: [userMsg, botMsg] }, ...s.chats] }));
+    if (pending) {
+      botId = messages[messages.length - 1].id;
+      body = { thread_id: pending, model, resume: text };
+      updateChat(id, (c) => ({
+        ...c, pending: null,
+        messages: c.messages.map((m) => (m.id === botId ? applyEvent(m, { type: "answer", text }) : m)),
+      }));
     } else {
-      updateChat(id, (c) => ({ ...c, messages: [...history, botMsg] }));
+      const userMsg = { id: uid(), role: "user", content: text };
+      const botMsg = { id: uid(), role: "assistant", parts: [] };
+      const history = [...messages, userMsg];
+      botId = botMsg.id;
+      body = { thread_id: uid(), model, messages: toApi(history) };
+      if (!chat) {
+        id = uid();
+        const title = text.length > 40 ? text.slice(0, 40) + "…" : text;
+        setState((s) => ({ ...s, activeId: id, chats: [{ id, title, messages: [userMsg, botMsg] }, ...s.chats] }));
+      } else {
+        updateChat(id, (c) => ({ ...c, messages: [...history, botMsg] }));
+      }
     }
     setInput("");
     setBusy(true);
+    stickRef.current = true; // a new message jumps to the bottom
 
     const controller = new AbortController();
     abortRef.current = controller;
     const patch = (ev) =>
-      updateChat(id, (c) => ({ ...c, messages: c.messages.map((m) => (m.id === botMsg.id ? applyEvent(m, ev) : m)) }));
+      updateChat(id, (c) => ({
+        ...c,
+        // `ask` pauses the turn server-side; remember its thread so the next message resumes it.
+        pending: ev.type === "ask" ? body.thread_id : ev.type === "error" ? null : c.pending,
+        messages: c.messages.map((m) => (m.id === botId ? applyEvent(m, ev) : m)),
+      }));
 
     try {
-      for await (const ev of streamChat(toApi(history), model, controller.signal)) patch(ev);
+      for await (const ev of streamChat(body, controller.signal)) patch(ev);
     } catch (err) {
       if (err.name !== "AbortError") patch({ type: "error", message: `Could not reach the server: ${err.message}` });
     } finally {
@@ -119,27 +171,26 @@ export default function App() {
           <button className="icon" onClick={() => setSidebar((v) => !v)} title="Toggle sidebar">☰</button>
         </header>
 
-        <main>
+        <main ref={mainRef} onScroll={onScroll}>
           <div className="thread">
             {messages.length === 0 ? (
               <div className="hero">What can I help with?</div>
             ) : (
-              messages.map((m, i) => <Message key={m.id} msg={m} streaming={busy && i === messages.length - 1} />)
+              messages.map((m, i) => <Message key={m.id} msg={m} streaming={busy && i === messages.length - 1} onAnswer={i === messages.length - 1 && chat?.pending && !busy ? send : null} />)
             )}
-            <div ref={bottomRef} />
           </div>
         </main>
 
         <footer>
           <div className="composer">
-            <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown} placeholder="Message Local GPT" rows={1} />
+            <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown} placeholder={chat?.pending ? "Answer the question above…" : "Message Local GPT"} rows={1} />
             <select className="model" value={model} onChange={(e) => setState((s) => ({ ...s, model: e.target.value }))} disabled={busy} title="Model">
               {(models.length ? models : [model]).map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
             {busy ? (
               <button className="send" onClick={() => abortRef.current?.abort()} title="Stop">■</button>
             ) : (
-              <button className="send" onClick={send} disabled={!input.trim()} title="Send">↑</button>
+              <button className="send" onClick={() => send()} disabled={!input.trim()} title="Send">↑</button>
             )}
           </div>
           <p className="hint">Local models can make mistakes. Check important info.</p>
