@@ -17,7 +17,7 @@ import time
 
 import httpx
 
-from . import config as settings
+from . import config as settings, prompts
 
 log = logging.getLogger("uvicorn.error")
 _lock = threading.Lock()
@@ -48,7 +48,7 @@ def _normalize(q: str) -> str:
 
 def _signature(model: str, cfg: dict) -> str:
     relevant = {k: v for k, v in cfg.items() if k not in _IGNORED}
-    return hashlib.sha256(json.dumps([model, relevant], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([model, relevant, prompts.fingerprint()], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def _volatile(question: str, c: dict) -> bool:

@@ -90,3 +90,5 @@ textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent
 .ask-a::before { content: "↳ "; }
 
 .cached { margin-top: 6px; font-size: 12px; color: var(--muted); }
+
+.ask-q { white-space: pre-wrap; overflow-wrap: anywhere; }

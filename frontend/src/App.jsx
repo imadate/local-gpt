@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getModels, streamChat, warmup } from "./api.js";
+import { ApiError, getModels, streamChat, warmup } from "./api.js";
 import { useStore } from "./store.js";
 import Message from "./Message.jsx";
 
@@ -70,7 +70,8 @@ export default function App() {
           setModels(models);
           setState((s) => (s.model && models.includes(s.model) ? s : { ...s, model: models.includes(def) ? def : models[0] }));
         })
-        .catch(() => { if (!stopped) timer = setTimeout(load, 3000); });
+        // Retry only while the server is unreachable. If it answered (401, 429 ...), retrying would just earn strikes.
+        .catch((err) => { if (!stopped && !(err instanceof ApiError)) timer = setTimeout(load, 3000); });
     load();
     return () => { stopped = true; clearTimeout(timer); };
   }, [setState]);
@@ -141,7 +142,8 @@ export default function App() {
     try {
       for await (const ev of streamChat(body, controller.signal)) patch(ev);
     } catch (err) {
-      if (err.name !== "AbortError") patch({ type: "error", message: `Could not reach the server: ${err.message}` });
+      if (err.name !== "AbortError")
+        patch({ type: "error", message: err instanceof ApiError ? err.message : `Could not reach the server: ${err.message}` });
     } finally {
       setBusy(false);
       abortRef.current = null;

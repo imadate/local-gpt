@@ -6,11 +6,18 @@ requires-python = ">=3.10"
 dependencies = [
     "ddgs>=9.16.1",
     "fastapi>=0.162.5",
+    "guardrails-ai>=0.11.0",
+    "guardrails-ai-detect-jailbreak>=0.1.6",
+    "guardrails-ai-detect-pii>=0.0.6",
+    "guardrails-ai-detect-system-prompt-leakage>=0.1.0",
+    "guardrails-ai-secrets-present>=0.1.0",
     "httpx>=0.28.1",
     "langchain-ollama>=1.1.0",
     "langgraph>=1.2.24",
-    "openai>=3.57.0",
+    "prometheus-client>=0.26.0",
     "pyyaml>=6.0.4",
+    "redis>=8.1.0",
+    "slowapi>=0.1.10",
     "uvicorn[standard]>=0.54.0",
 ]
 
@@ -20,3 +27,8 @@ local-gpt = "local_gpt:main"
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

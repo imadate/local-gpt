@@ -1,8 +1,9 @@
 import re
 
-import httpx
 from ddgs import DDGS
 
+from .. import prompts
+from ..security.ssrf import safe_get
 from .registry import clip, tool
 
 
@@ -12,7 +13,7 @@ _BACKENDS = ("auto", "google", "duckduckgo", "bing", "brave")
 
 @tool
 def web_search(query: str, max_results: int = 5) -> str:
-    """Search the internet. Use for current events or facts you are unsure about. Keep the query short."""
+    """DuckDuckGo search across several backends. (Model-facing description: prompts.yaml -> tools.web_search)"""
     last_error = None
     for backend in _BACKENDS:
         try:
@@ -22,14 +23,13 @@ def web_search(query: str, max_results: int = 5) -> str:
             continue
         if results:
             return "\n\n".join(f"{r['title']}\n{r['href']}\n{r['body']}" for r in results)
-    return f"No results found for {query!r} ({last_error}). Try a shorter or differently worded query."
+    return prompts.render("search_no_results", query=repr(query), error=last_error)
 
 
 @tool
 def fetch_url(url: str) -> str:
-    """Download a web page and return its text. Use after web_search to read a result."""
-    resp = httpx.get(url, follow_redirects=True, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-    resp.raise_for_status()
-    text = re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", resp.text)
+    """Fetch a public page as plain text, SSRF-safe. (Model-facing description: prompts.yaml -> tools.fetch_url)"""
+    html = safe_get(url, headers={"User-Agent": "Mozilla/5.0"})  # public http(s) hosts only; raises ToolDenied otherwise
+    text = re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", html)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     return clip(re.sub(r"\s+", " ", text).strip())

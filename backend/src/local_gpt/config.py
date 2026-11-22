@@ -15,13 +15,10 @@ import yaml
 log = logging.getLogger("uvicorn.error")
 PATH = Path(os.getenv("LOCAL_GPT_CONFIG") or Path(__file__).resolve().parents[2] / "config.yaml")
 
-# Bare fallback only: the real prompt lives in config.yaml (`defaults.system_prompt`).
-SYSTEM_PROMPT = "You are Local GPT, a helpful assistant."
-
 # Per-model settings (all overridable in config.yaml).
 MODEL_DEFAULTS: dict = {
     "enabled": True,
-    "system_prompt": SYSTEM_PROMPT,
+    "system_prompt": None,           # None = use `system` from prompts.yaml; set text here to override per model
     "temperature": None, "top_p": None, "top_k": None, "repeat_penalty": None, "seed": None,
     "stop": None,
     "num_ctx": 8192,
@@ -53,6 +50,70 @@ CACHE_DEFAULTS: dict = {
     "skip_keywords": ["today", "tonight", "now", "current", "currently", "latest", "recent", "news",
                       "this week", "this month", "this year", "right now", "weather", "price", "score",
                       "time", "date"],
+}
+# Security (see local_gpt/security/). Global, not per model. Merged key by key with config.yaml.
+SECURITY_DEFAULTS: dict = {
+    "limits": {                      # request validation
+        "max_body_bytes": 262144,    # whole HTTP body
+        "max_messages": 60,
+        "max_message_chars": 12000,
+        "max_input_tokens": 6000,    # rough estimate: characters / 4
+        "max_output_tokens": 6144,   # hard cap on tokens generated per model call (thinking included)
+    },
+    "auth": {"api_keys": {}},        # {name: key}; empty = no auth (fine on 127.0.0.1 only)
+    "rate_limit": {
+        "enabled": True,
+        "storage_uri": "memory://",  # "redis://localhost:6379" to share limits across processes/restarts
+        "per_ip": "60/minute",
+        "per_user": "30/minute",     # keyed by API-key name when auth is on, else same as per-IP
+        "warmup": "10/minute",
+        "strikes": 5,                # this many blocked requests within strike_window_seconds ...
+        "strike_window_seconds": 300,
+        "ban_seconds": 600,          # ... and the client is refused outright for this long
+    },
+    "detection": {
+        "enabled": True,
+        "medium_threshold": 0.35,
+        "high_threshold": 0.70,
+        "medium_action": "harden",   # allow | harden (tell the model to distrust the message) | block
+        "high_action": "block",      # allow | block
+        "prompt_request_action": "refuse",  # direct "show me your system prompt": refuse | block | harden | allow
+    },
+    "classifier": {                  # a second opinion on whether a message is an attack
+        "enabled": True,
+        "backend": "hub",            # hub = Guardrails Hub detect_jailbreak | ollama = ask a small local LLM
+        "hub_threshold": 0.81,       # hub: LOWER = more sensitive. 0.81 = few false alarms; below ~0.75 it flags a lot
+        "model": "qwen3:4b-instruct-2507-q4_K_M",   # ollama backend only
+        "gray_low": 0.0,
+        "gray_high": 0.70,
+        "timeout_seconds": 20,
+    },
+    "pii": {
+        "input": "off",              # off | detect | redact
+        "output": "off",             # off | redact
+        "entities": ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "US_SSN", "IN_AADHAAR"],   # Presidio entity names
+    },
+    "output": {
+        "redact_secrets": True,
+        # Verbatim copies of these prompts (prompts.yaml names) are removed from answers AND thinking.
+        "protect_prompts": ["system", "hardened_note", "messages.untrusted_notice"],
+        "leak_shingle_words": 6,     # a run of this many consecutive words copied from a protected prompt is redacted
+    },
+    "tools": {
+        "require_approval": [],   # asks you to approve each call before it runs
+        "max_arg_chars": 8000,
+        "max_query_chars": 400,
+        "max_code_chars": 6000,
+        "max_results_cap": 10,
+        "fetch": {
+            "allow_domains": [],     # empty = any public host
+            "deny_domains": [],
+            "max_bytes": 2000000,
+            "max_redirects": 5,
+            "timeout_seconds": 15,
+        },
+    },
+    "metrics": {"enabled": True},    # GET /metrics (Prometheus)
 }
 SERVER_DEFAULTS: dict = {"base_url": "http://localhost:11434", "default_model": "qwen3:8b"}
 
@@ -94,6 +155,17 @@ def cache() -> dict:
     out = {**CACHE_DEFAULTS, **{k: v for k, v in raw.items() if k in CACHE_DEFAULTS and v is not None}}
     out["path"] = (PATH.parent / out["path"]).resolve() if not Path(out["path"]).is_absolute() else Path(out["path"])
     return out
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "api_keys" else v
+    return out
+
+
+def security() -> dict:
+    return _merge(SECURITY_DEFAULTS, _raw().get("security") or {})
 
 
 def _matches(pattern: str, name: str) -> bool:

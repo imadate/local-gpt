@@ -7,10 +7,7 @@ from .registry import clip, tool
 
 @tool
 def run_python(code: str) -> str:
-    """Execute Python code and return stdout. Use for calculations, data work, or to test code. Print results.
-
-    Runs in a subprocess with a 20s timeout. NOT a security sandbox.
-    """
+    """Run code in a subprocess (20 s timeout, not a sandbox). (Model-facing description: prompts.yaml -> tools.run_python)"""
     with tempfile.TemporaryDirectory() as cwd:
         try:
             p = subprocess.run(

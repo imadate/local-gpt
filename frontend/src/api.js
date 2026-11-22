@@ -1,23 +1,41 @@
+// An error the server answered on purpose (blocked, rate limited, too large ...): its message is for the user.
+export class ApiError extends Error {}
+
+// If the backend has API keys configured, the key is read from localStorage["local-gpt:key"].
+function authHeaders() {
+  try {
+    const key = localStorage.getItem("local-gpt:key");
+    return key ? { Authorization: `Bearer ${key}` } : {};
+  } catch { return {}; }
+}
+
+async function check(res) {
+  if (res.ok) return res;
+  let detail = "";
+  try { const j = await res.json(); detail = typeof j.detail === "string" ? j.detail : ""; } catch { /* not JSON */ }
+  const wait = res.headers.get("Retry-After");
+  const msg = detail || (res.status === 401 ? "This server needs an API key." : `Server returned ${res.status}`);
+  throw new ApiError(res.status === 429 && wait && !detail.includes("Try again") ? `${msg} (retry in ${wait}s)` : msg);
+}
+
 export async function getModels() {
-  const res = await fetch("/api/models");
-  if (!res.ok) throw new Error(`Server returned ${res.status}`);
+  const res = await check(await fetch("/api/models", { headers: authHeaders() }));
   return res.json();
 }
 
 // Ask the backend to preload a model and its prompt prefix (prompt caching); failures don't matter.
 export const warmup = (model) =>
-  fetch("/api/warmup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model }) }).catch(() => {});
+  fetch("/api/warmup", { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify({ model }) }).catch(() => {});
 
 // Streams agent events: reasoning | token | tool_call | tool_result | ask | done | error
 // body: {thread_id, model, messages} to start a turn, or {thread_id, model, resume} to answer an `ask`.
 export async function* streamChat(body, signal) {
-  const res = await fetch("/api/chat", {
+  const res = await check(await fetch("/api/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(body),
     signal,
-  });
-  if (!res.ok) throw new Error(`Server returned ${res.status}`);
+  }));
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

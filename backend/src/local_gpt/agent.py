@@ -17,9 +17,12 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import tools_condition
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 
-from . import cache, config as settings
+from . import cache, config as settings, prompts
+from .security import metrics, toolguard
+from .security.output import guard_stream
+from .security.ssrf import ToolDenied
 from .tools import BY_NAME, TOOLS
 
 log = logging.getLogger("uvicorn.error")
@@ -73,6 +76,8 @@ _SAMPLING = ("temperature", "top_p", "top_k", "repeat_penalty", "seed", "stop", 
 
 def build_llm(model: str, cfg: dict, reasoning: bool | None, **override):
     options = {k: cfg[k] for k in _SAMPLING if cfg.get(k) is not None} | override
+    cap = settings.security()["limits"]["max_output_tokens"]  # hard ceiling per model call (thinking included)
+    options["num_predict"] = min(options.get("num_predict") or cap, cap)
     llm = ChatOllama(
         model=model,
         base_url=settings.server()["base_url"],
@@ -80,15 +85,24 @@ def build_llm(model: str, cfg: dict, reasoning: bool | None, **override):
         keep_alive=cfg["keep_alive"],
         **options,
     )
-    tools = [t for t in TOOLS if t.name in cfg["tools"]]
+    # descriptions come from prompts.yaml; the docstrings in tools/ are only developer notes
+    tools = [t.model_copy(update={"description": prompts.tool_description(t.name) or t.description})
+             for t in TOOLS if t.name in cfg["tools"]]
     return llm.bind_tools(tools) if tools else llm
+
+
+def system_prompt(cfg: dict) -> str:
+    return (cfg["system_prompt"] or prompts.get("system")) + prompts.get("messages.identity")
 
 
 def agent_node(state: MessagesState, config: RunnableConfig) -> dict:
     model = config["configurable"].get("model") or settings.default_model()
     cfg = settings.model_config(model)
     llm = build_llm(model, cfg, reasoning_for(model, state["messages"], cfg))
-    return {"messages": [llm.invoke([SystemMessage(cfg["system_prompt"]), *state["messages"]])]}
+    system = system_prompt(cfg)
+    if config["configurable"].get("hardened"):  # the input guard found the user's message suspicious
+        system += prompts.get("hardened_note")
+    return {"messages": [llm.invoke([SystemMessage(system), *state["messages"]])]}
 
 
 def warm_up(model: str) -> None:
@@ -101,7 +115,7 @@ def warm_up(model: str) -> None:
     hello = [HumanMessage("hi")]
     try:
         build_llm(model, cfg, reasoning_for(model, hello, cfg), num_predict=1).invoke(
-            [SystemMessage(cfg["system_prompt"]), *hello]
+            [SystemMessage(system_prompt(cfg)), *hello]
         )
         log.info("warmed up %s", model)
     except Exception as e:  # best effort only
@@ -111,20 +125,61 @@ def warm_up(model: str) -> None:
 def tools_node(state: MessagesState, config: RunnableConfig) -> dict:
     allowed = settings.model_config(config["configurable"].get("model") or settings.default_model())["tools"]
     calls = state["messages"][-1].tool_calls
-    # Questions first: on resume this node re-runs from the top, so nothing with side effects
-    # (web/python) may execute before an interrupt.
-    calls = sorted(calls, key=lambda c: c["name"] != "ask_user")
-    out = []
-    for c in calls:
-        tool = BY_NAME.get(c["name"]) if c["name"] in allowed else None
+    # Order matters because a resumed node re-runs from the top: (1) questions, (2) approvals, (3) execution.
+    # Nothing with side effects may run before an interrupt, or it would run twice.
+    ordered = sorted(calls, key=lambda c: c["name"] != "ask_user")
+    results: dict[str, tuple[str, str]] = {}  # call id -> (text for the model, text for the user)
+
+    def deny(c, reason: str, code: str):
+        metrics.tool_denied.labels(c["name"], code).inc()
+        msg = prompts.render("tool_blocked", reason=reason)
+        results[c["id"]] = (msg, msg)
+
+    runnable = []
+    for c in ordered:
+        if c["name"] not in allowed or c["name"] not in BY_NAME:
+            deny(c, prompts.render("tool_unavailable", tool=c["name"]), "not_allowed")
+        elif c["name"] == "ask_user":
+            runnable.append(c)
+        else:
+            try:
+                toolguard.check_call(c["name"], c["args"])
+                runnable.append(c)
+            except ToolDenied as e:
+                deny(c, str(e), e.code)
+
+    for c in runnable:  # (1) questions first: what you answer may change what you are asked to approve
+        if c["name"] == "ask_user":
+            raw = str(BY_NAME["ask_user"].invoke(c["args"]))
+            results[c["id"]] = (raw, raw)
+    runnable = [c for c in runnable if c["name"] != "ask_user"]
+
+    approved = {}
+    for c in runnable:  # (2) approvals
+        if toolguard.needs_approval(c["name"]):
+            answer = interrupt(toolguard.approval_prompt(c["name"], c["args"]))
+            approved[c["id"]] = str(answer).strip().lower() == "approve"
+            metrics.tool_approvals.labels(c["name"], "approved" if approved[c["id"]] else "denied").inc()
+
+    for c in runnable:  # (3) only now does anything with side effects run
+        if approved.get(c["id"]) is False:
+            results[c["id"]] = (prompts.get("messages.tool_denied_by_user"),) * 2
+            continue
         try:
-            result = tool.invoke(c["args"]) if tool else f"Error: unknown tool {c['name']}"
+            raw = str(BY_NAME[c["name"]].invoke(c["args"]))
         except GraphBubbleUp:
             raise  # an interrupt, not a failure
+        except ToolDenied as e:
+            deny(c, str(e), e.code)
+            continue
         except Exception as e:  # tool errors go back to the model so it can recover
-            result = f"Error: {type(e).__name__}: {e}"
-        out.append(ToolMessage(content=str(result), tool_call_id=c["id"], name=c["name"]))
-    return {"messages": out}
+            raw = f"Error: {type(e).__name__}: {e}"
+        results[c["id"]] = toolguard.wrap_output(c["name"], raw)
+
+    return {"messages": [
+        ToolMessage(content=results[c["id"]][0], artifact=results[c["id"]][1], tool_call_id=c["id"], name=c["name"])
+        for c in calls
+    ]}
 
 
 _builder = StateGraph(MessagesState)
@@ -188,7 +243,7 @@ def _to_lc(m: dict):
 
 
 def run_agent(thread_id: str, messages: list[dict] | None = None, resume: str | None = None,
-              model: str | None = None) -> Iterator[dict]:
+              model: str | None = None, risk: str = "low") -> Iterator[dict]:
     """Yield events: reasoning | token | tool_call | tool_result | ask | cache | done.
 
     Start a turn with `messages`; after an `ask` event, continue it with `resume=<user's answer>`.
@@ -200,6 +255,8 @@ def run_agent(thread_id: str, messages: list[dict] | None = None, resume: str | 
         yield {"type": "error", "message": f"Model '{model}' is disabled in config.yaml."}
         return
     first = messages[0]["content"] if resume is None and messages and len(messages) == 1 and messages[0]["role"] == "user" else None
+    if risk != "low":
+        first = None  # never serve or store cached answers for suspicious input
     if first is not None:
         if hit := cache.lookup(model, mcfg, first):
             events, kind, score = hit
@@ -208,20 +265,23 @@ def run_agent(thread_id: str, messages: list[dict] | None = None, resume: str | 
             yield {"type": "done"}
             return
     recorded: list[dict] = []
-    for ev in _run_graph(thread_id, messages, resume, model, mcfg):
+    guard_state: dict = {}
+    for ev in guard_stream(_run_graph(thread_id, messages, resume, model, mcfg, hardened=risk == "medium"), guard_state):
         if first is not None:
             recorded.append(ev)
             if ev["type"] == "done":
                 try:
-                    cache.store(model, mcfg, first, recorded)
+                    if not guard_state.get("redacted"):  # an answer that needed redaction is not cached
+                        cache.store(model, mcfg, first, recorded)
                 except Exception as e:  # caching must never break an answer
                     log.warning("could not cache answer: %s", e)
         yield ev
 
 
-def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, model: str, mcfg: dict) -> Iterator[dict]:
+def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, model: str, mcfg: dict,
+               hardened: bool = False) -> Iterator[dict]:
     max_steps = int(mcfg["max_steps"])
-    cfg = {"configurable": {"thread_id": thread_id, "model": model}, "recursion_limit": max_steps * 2 + 1}
+    cfg = {"configurable": {"thread_id": thread_id, "model": model, "hardened": hardened}, "recursion_limit": max_steps * 2 + 1}
     inp = Command(resume=resume) if resume is not None else {"messages": [_to_lc(m) for m in messages or []]}
     asked = False
     splitter = ThinkSplitter()
@@ -248,7 +308,7 @@ def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, 
             elif "tools" in data:
                 for m in data["tools"]["messages"]:
                     if m.name != "ask_user":
-                        yield {"type": "tool_result", "id": m.tool_call_id, "output": m.content}
+                        yield {"type": "tool_result", "id": m.tool_call_id, "output": m.artifact or m.content}
     except GraphRecursionError:
         yield {"type": "token", "text": f"\n\n*(Stopped after {max_steps} steps.)*"}
     finally:

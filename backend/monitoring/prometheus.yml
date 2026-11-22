@@ -1,0 +1,24 @@
+# Scrape Local GPT. If Prometheus runs on the SAME machine (not in Docker), /metrics works without a key.
+# From Docker or another host, set security.auth.api_keys in config.yaml and use the bearer token below.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: local-gpt
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:8787"]          # Docker on macOS: host.docker.internal:8787
+    # authorization:
+    #   credentials: "the-api-key-from-config.yaml"
+
+# Useful queries (Grafana panels / alerts)
+#   blocked requests by reason ........ sum by (reason) (rate(localgpt_blocked_requests_total[5m]))
+#   injection verdicts ................ sum by (risk, stage) (rate(localgpt_detections_total[5m]))
+#   attack-pattern hit rates .......... topk(10, sum by (rule) (rate(localgpt_detection_rule_hits_total[1h])))
+#   tool authorization failures ....... sum by (tool, reason) (increase(localgpt_tool_authorization_failures_total[1h]))
+#   human approvals vs denials ........ sum by (tool, decision) (increase(localgpt_tool_approvals_total[1d]))
+#   secrets removed from answers ...... sum by (kind) (increase(localgpt_output_redactions_total[1d]))
+#   rate limiting / bans .............. rate(localgpt_rate_limited_total[5m]), increase(localgpt_bans_total[1h])
+#   request latency p95 ............... histogram_quantile(0.95, sum by (le, outcome) (rate(localgpt_request_seconds_bucket[5m])))
+#   guard overhead p95 ................ histogram_quantile(0.95, sum by (le, stage) (rate(localgpt_guard_seconds_bucket[5m])))
+#   classifier failing (fail-open) .... rate(localgpt_classifier_errors_total[15m]) > 0

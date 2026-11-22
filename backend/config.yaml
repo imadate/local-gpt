@@ -7,14 +7,9 @@ default_model: qwen3:8b              # pre-selected in the UI (if enabled and in
 # Applied to every model unless a `models:` entry overrides it.
 defaults:
   enabled: true
-  system_prompt: |
-    You are Local GPT, a helpful assistant with tools. Think step by step.
-    Use web_search/fetch_url for anything current or uncertain, and run_python for
-    math, data, or verifying code. Cite sources by URL when you use the web.
-    If the request is genuinely ambiguous or lacks a detail you cannot reasonably assume, call
-    ask_user with one short question (add options when the choices are obvious) instead of guessing;
-    never ask about things you can decide yourself or look up.
-    Format answers in Markdown.
+  # The system prompt lives in prompts.yaml (together with every other prompt). To give ONE model its own,
+  # set `system_prompt: "..."` for it under `models:` below; null here means "use prompts.yaml".
+  system_prompt: null
 
   # Sampling. Leave a value out (or null) to use the model's own default.
   temperature: 0.7
@@ -61,6 +56,77 @@ cache:
                   this year, right now, weather, price, score, time, date]
   # path: data/cache.db           # where entries are stored (relative to this file)
 
+# Security. Applies to every request. Defaults are safe for a single user on 127.0.0.1; tighten them if you
+# expose the server to other people. Edits apply to the next request, except rate_limit.storage_uri/enabled.
+security:
+  limits:                         # request validation; larger requests are refused with 413/422
+    max_body_bytes: 262144
+    max_messages: 60
+    max_message_chars: 12000
+    max_input_tokens: 6000        # estimated as characters / 4
+    max_output_tokens: 6144       # hard cap per model call (thinking tokens count)
+
+  auth:
+    api_keys: {}                  # e.g. {alice: "long-random-string"}. Empty = no login (OK on 127.0.0.1).
+                                  # Clients send `Authorization: Bearer <key>`. The web UI reads the key from
+                                  # localStorage["local-gpt:key"].
+
+  rate_limit:
+    enabled: true
+    storage_uri: memory://        # redis://localhost:6379 to keep limits across restarts / several workers
+    per_ip: 60/minute
+    per_user: 30/minute           # per API-key name when auth is on
+    warmup: 10/minute
+    strikes: 5                    # this many blocked requests within strike_window_seconds ...
+    strike_window_seconds: 300
+    ban_seconds: 600              # ... and that client is refused outright for this long
+
+  detection:                      # prompt-injection detection (patterns, encodings, role spoofing)
+    enabled: true
+    medium_threshold: 0.35
+    high_threshold: 0.70
+    medium_action: harden         # allow | harden (warn the model, skip the cache) | block
+    high_action: block            # allow | block
+
+  classifier:                     # a second opinion on whether a message is an attack
+    enabled: true
+    backend: hub                  # hub    = Guardrails Hub detect_jailbreak (small model, ~60 ms, can only raise the risk)
+                                  # ollama = ask a small local LLM: more accurate in my tests (85% vs 27% of hold-out
+                                  #          attacks caught) but slower and needs a second model in memory
+    hub_threshold: 0.81           # hub: LOWER = more sensitive. 0.81 catches ~27% of attacks at ~3% false alarms;
+                                  # 0.75 catches ~77% but flags ~43% of normal messages. Not recommended below 0.78.
+    model: qwen3:4b-instruct-2507-q4_K_M   # ollama backend only
+    gray_low: 0.0                 # only ask when the pattern score is in [gray_low, gray_high)
+    gray_high: 0.70               # at or above this the patterns are already conclusive
+    timeout_seconds: 20
+
+  pii:                            # detected by the Guardrails Hub `detect_pii` validator (Presidio)
+    input: "off"                  # off | detect (log only) | redact (replace before the model sees it)
+    output: "off"                 # off | redact
+    # Presidio entity names, e.g. EMAIL_ADDRESS PHONE_NUMBER CREDIT_CARD US_SSN IN_AADHAAR IN_PAN IBAN_CODE IP_ADDRESS
+    # PERSON LOCATION. First use downloads a 400 MB language model (python -m spacy download en_core_web_lg).
+    entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, US_SSN, IN_AADHAAR]
+
+  output:
+    redact_secrets: true          # API keys, tokens, private keys, `password=...` are removed from answers (exact patterns +
+                                  # the Guardrails Hub `secrets_present` validator for other formats)
+
+  tools:
+    require_approval: [run_python]   # you approve each call (the code is shown) before it runs. [] to disable.
+    max_arg_chars: 8000
+    max_query_chars: 400
+    max_code_chars: 6000
+    max_results_cap: 10
+    fetch:                        # fetch_url: public http(s) hosts only (localhost/private/metadata IPs are refused)
+      allow_domains: []           # non-empty = ONLY these domains (and subdomains)
+      deny_domains: []
+      max_bytes: 2000000
+      max_redirects: 5
+      timeout_seconds: 15
+
+  metrics:
+    enabled: true                 # Prometheus metrics at GET /metrics (this machine only unless API keys are set)
+
 # Per-model overrides. Keys are matched against the Ollama model name, in order, later ones win:
 #   "qwen3:8b"  exact name      "qwen3"  every tag of qwen3      "qwen3*" / "*-instruct*"  glob pattern
 models:
@@ -77,8 +143,11 @@ models:
   gpt-oss:
     temperature: 1.0
     top_p: 1.0
+    enabled: false
   "llama3.2:3b":
     tools: [web_search, fetch_url, ask_user]
+  "nomic-embed*":              # the response cache's embedding model: not a chat model, so keep it out of the dropdown
+    enabled: false
   # --- disabling a model hides it from the UI and rejects requests to it ---
   # "qwen2.5:3b":
   #   enabled: false
