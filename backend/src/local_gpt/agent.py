@@ -6,18 +6,12 @@ from collections.abc import Iterator
 
 from openai import OpenAI
 
+from .prompts import SYSTEM_PROMPT
 from .tools import REGISTRY, SCHEMAS
 
 BASE_URL = os.getenv("LOCAL_GPT_BASE_URL", "http://localhost:11434/v1")
 MODEL = os.getenv("LOCAL_GPT_MODEL", "qwen3:8b")
 MAX_STEPS = int(os.getenv("LOCAL_GPT_MAX_STEPS", "8"))
-
-SYSTEM = (
-    "You are Local GPT, a helpful assistant with tools. Think step by step. "
-    "Use web_search/fetch_url for anything current or uncertain, and run_python for "
-    "math, data, or verifying code. Cite sources by URL when you use the web. "
-    "Format answers in Markdown."
-)
 
 client = OpenAI(base_url=BASE_URL, api_key="local")
 
@@ -34,7 +28,7 @@ def run_tool(name: str, args: dict) -> str:
 
 def run_agent(messages: list[dict], model: str | None = None) -> Iterator[dict]:
     """Yield events: reasoning | token | tool_call | tool_result | done."""
-    convo = [{"role": "system", "content": SYSTEM}, *messages]
+    convo = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
 
     for _ in range(MAX_STEPS):
         stream = client.chat.completions.create(

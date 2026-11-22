@@ -32,8 +32,8 @@ nav { flex: 1; overflow-y: auto; margin-top: 8px; }
 header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
 .icon { padding: 6px 10px; border-radius: 8px; color: var(--muted); }
 .icon:hover { background: var(--hover); }
-select { background: transparent; border: 0; padding: 6px 8px; border-radius: 8px; font-size: 17px; font-weight: 500; cursor: pointer; max-width: 70vw; }
-select:hover { background: var(--hover); }
+select.model { background: transparent; border: 0; padding: 6px 8px; border-radius: 8px; font-size: 13px; color: var(--muted); cursor: pointer; max-width: 160px; align-self: center; }
+select.model:hover { background: var(--hover); }
 select option { background: var(--bg); }
 
 main { flex: 1; overflow-y: auto; }

@@ -117,9 +117,6 @@ export default function App() {
       <section className="chat">
         <header>
           <button className="icon" onClick={() => setSidebar((v) => !v)} title="Toggle sidebar">☰</button>
-          <select value={model} onChange={(e) => setState((s) => ({ ...s, model: e.target.value }))} disabled={busy} title="Model">
-            {(models.length ? models : [model]).map((m) => <option key={m} value={m}>{m}</option>)}
-          </select>
         </header>
 
         <main>
@@ -136,6 +133,9 @@ export default function App() {
         <footer>
           <div className="composer">
             <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown} placeholder="Message Local GPT" rows={1} />
+            <select className="model" value={model} onChange={(e) => setState((s) => ({ ...s, model: e.target.value }))} disabled={busy} title="Model">
+              {(models.length ? models : [model]).map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
             {busy ? (
               <button className="send" onClick={() => abortRef.current?.abort()} title="Stop">■</button>
             ) : (
