@@ -5,6 +5,13 @@ import Message from "./Message.jsx";
 
 const uid = () => crypto.randomUUID();
 
+const SUGGESTIONS = [
+  { tag: "search", text: "What are the biggest tech stories this week?" },
+  { tag: "code", text: "Write a Python script that finds duplicate files in a folder" },
+  { tag: "explain", text: "Explain how transformers work, step by step" },
+  { tag: "time", text: "How many days are left until the end of the year?" },
+];
+
 // Flatten stored messages into the plain text history the model needs.
 const toApi = (msgs) =>
   msgs.map((m) => ({
@@ -157,7 +164,9 @@ export default function App() {
   return (
     <div className={`layout${sidebar ? "" : " collapsed"}`}>
       <aside>
-        <button className="new" onClick={newChat}>✎ New chat</button>
+        <div className="brand"><span className="mark">◐</span> local<b>gpt</b></div>
+        <button className="new" onClick={newChat}><span>+</span> New thread</button>
+        <div className="side-label">Threads</div>
         <nav>
           {state.chats.map((c) => (
             <div key={c.id} className={`item${c.id === state.activeId ? " active" : ""}`} onClick={() => !busy && setState((s) => ({ ...s, activeId: c.id }))}>
@@ -165,18 +174,32 @@ export default function App() {
               <button title="Delete" onClick={(e) => { e.stopPropagation(); if (!busy) deleteChat(c.id); }}>✕</button>
             </div>
           ))}
+          {state.chats.length === 0 && <div className="empty-nav">No threads yet</div>}
         </nav>
+        <div className="side-foot"><span className="dot" /> runs on your machine</div>
       </aside>
 
       <section className="chat">
         <header>
           <button className="icon" onClick={() => setSidebar((v) => !v)} title="Toggle sidebar">☰</button>
+          <span className="crumb">{chat ? chat.title : "New thread"}</span>
+          <span className="status">{busy ? <><span className="spinner" /> working</> : <><span className="dot" /> {model || "no model"}</>}</span>
         </header>
 
         <main ref={mainRef} onScroll={onScroll}>
           <div className="thread">
             {messages.length === 0 ? (
-              <div className="hero">What can I help with?</div>
+              <div className="hero">
+                <div className="hero-kicker">private · offline-first · yours</div>
+                <h1>Ask <em>anything.</em><br />It stays here.</h1>
+                <div className="suggest">
+                  {SUGGESTIONS.map((x) => (
+                    <button key={x.text} onClick={() => send(x.text)} disabled={busy || !model}>
+                      <span className="tag">{x.tag}</span>{x.text}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : (
               messages.map((m, i) => <Message key={m.id} msg={m} streaming={busy && i === messages.length - 1} onAnswer={i === messages.length - 1 && chat?.pending && !busy ? send : null} />)
             )}
@@ -185,15 +208,17 @@ export default function App() {
 
         <footer>
           <div className="composer">
-            <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown} placeholder={chat?.pending ? "Answer the question above…" : "Message Local GPT"} rows={1} />
-            <select className="model" value={model} onChange={(e) => setState((s) => ({ ...s, model: e.target.value }))} disabled={busy} title="Model">
-              {(models.length ? models : [model]).map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
-            {busy ? (
-              <button className="send" onClick={() => abortRef.current?.abort()} title="Stop">■</button>
-            ) : (
-              <button className="send" onClick={() => send()} disabled={!input.trim()} title="Send">↑</button>
-            )}
+            <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown} placeholder={chat?.pending ? "Answer the question above…" : "Type a message…  (Enter to send, Shift+Enter for a new line)"} rows={1} />
+            <div className="toolbar">
+              <select className="model" value={model} onChange={(e) => setState((s) => ({ ...s, model: e.target.value }))} disabled={busy} title="Model">
+                {(models.length ? models : [model]).map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+              {busy ? (
+                <button className="send" onClick={() => abortRef.current?.abort()} title="Stop">■ Stop</button>
+              ) : (
+                <button className="send" onClick={() => send()} disabled={!input.trim()} title="Send">Send ↵</button>
+              )}
+            </div>
           </div>
           <p className="hint">Local models can make mistakes. Check important info.</p>
         </footer>

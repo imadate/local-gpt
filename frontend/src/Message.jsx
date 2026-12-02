@@ -51,13 +51,13 @@ function Part({ part, streaming, onAnswer }) {
 
 export default function Message({ msg, streaming, onAnswer }) {
   if (msg.role === "user")
-    return <div className="row user"><div className="bubble">{msg.content}</div></div>;
+    return <div className="row user"><div className="bubble"><div className="who">you</div>{msg.content}</div></div>;
 
   const last = msg.parts.length - 1;
   return (
     <div className="row assistant">
-      <div className="avatar">✦</div>
       <div className="content">
+        <div className="who">local gpt</div>
         {msg.parts.map((p, i) => (
           <Part key={i} part={p} streaming={streaming && i === last} onAnswer={onAnswer} />
         ))}

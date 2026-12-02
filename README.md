@@ -4,6 +4,8 @@ A private, ChatGPT-style assistant that runs **entirely on your own machine**. I
 
 It is more than a chat box: the model can **search the web, read web pages, run Python code, ask you clarifying questions, and tell the time**, and the backend ships with **prompt-injection defences, rate limiting, caching, and optional monitoring**.
 
+![Local GPT screenshot](docs/screenshot.png)
+
 ## Features
 
 - **Fully local** – any Ollama model (Qwen3, Llama, gpt-oss, …) with a model picker in the UI
@@ -39,7 +41,7 @@ A machine with **16 GB RAM** runs 8B-parameter models comfortably; 8 GB works wi
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/<your-username>/local-gpt.git
+git clone https://github.com/imadate/local-gpt.git
 cd local-gpt
 ```
 
