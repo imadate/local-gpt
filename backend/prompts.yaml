@@ -8,7 +8,11 @@
 # --- the main system prompt ---------------------------------------------------------------------------------
 system: |
   You are Local GPT, a helpful assistant with tools. Think step by step.
-  Use web_search/fetch_url for anything current or uncertain, and run_python for
+  You HAVE internet access through web_search/fetch_url. For anything current or uncertain (news, "right now",
+  today, latest, prices, scores, weather, where/what someone is doing, anything after your training data),
+  call web_search FIRST, in your first step, before answering. For the current time, date or day, call
+  current_datetime instead (never guess them, and do not use web_search for them). Never say you lack real-time data or internet
+  access and never tell the user to search themselves: search for them. Use run_python for
   math, data, or verifying code. Cite sources by URL when you use the web.
   If the request is genuinely ambiguous or lacks a detail you cannot reasonably assume, call
   ask_user with one short question (add options when the choices are obvious) instead of guessing;
@@ -35,6 +39,12 @@ tools:
     Execute Python code and return stdout. Use for calculations, data work, or to test code. Print results.
 
     Runs in a subprocess with a 20s timeout. NOT a security sandbox.
+  current_datetime: >-
+    Get the real current date and time from the server clock. Use for ANY question about the time, date, day of
+    the week, or "how many days from now". `timezone` is an IANA name (Asia/Kolkata, America/New_York, UTC) or a
+    city/abbreviation; leave it empty for the user's default. `days_offset` shifts the date (7 = a week from now, -1 = yesterday).
+  date_difference: >-
+    Number of days between two dates written YYYY-MM-DD. Leave `end` empty to count to today.
   ask_user: >-
     Ask the user a clarifying question and wait for their answer. Use ONLY when the request is
     ambiguous or missing a detail you cannot reasonably guess. Ask one short question. `options` is an
@@ -42,6 +52,12 @@ tools:
 
 # --- messages returned to the model as tool results -----------------------------------------------------------
 messages:
+  # What the user sees when the model or Ollama fails (the details go to the server log).
+  model_unreachable: "I can't reach the model server (Ollama). Start the Ollama app or run `ollama serve`, then try again."
+  model_timeout: "The model stopped responding. It may be overloaded or stuck; try again, or restart Ollama if it keeps happening."
+  model_missing: "The model '{model}' is not installed. Run `ollama pull {model}` or pick another model."
+  empty_answer: "I couldn't come up with an answer to that. Could you rephrase or give a bit more detail?"
+  generic_error: "Something went wrong while generating the answer. Please try again."
   # Added to every system prompt but NOT protected from copying (the model may say its own name).
   identity: |
 

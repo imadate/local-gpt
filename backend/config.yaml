@@ -2,6 +2,8 @@
 # If this file has a syntax error while the server is running, the previous settings stay active.
 
 base_url: http://localhost:11434     # Ollama server
+request_timeout_seconds: 120     # max silence while waiting for the model; a stuck Ollama then gives a clear error instead of loading forever
+default_timezone: Asia/Kolkata      # time zone for "what time is it?" when the user names none (IANA name; the server's own zone is ignored)
 default_model: qwen3:8b              # pre-selected in the UI (if enabled and installed)
 
 # Applied to every model unless a `models:` entry overrides it.
@@ -34,13 +36,21 @@ defaults:
                design, algorithm, optimize, implement, refactor, analyze, step by step]
 
   # Tools the model may use. Remove one to disable it; use [] for a model without tool support.
-  tools: [web_search, fetch_url, run_python, ask_user]
+  tools: [web_search, fetch_url, run_python, ask_user, current_datetime, date_difference]
   max_steps: 8          # model<->tool rounds per message before stopping
 
 # Response cache: replays a stored answer instead of running the model. Only a chat's FIRST message is
 # cached (later ones depend on the conversation). Answers that asked you a question, failed, or came from
 # time-sensitive questions (see skip_keywords) are never stored. Changing any setting of a model (prompt,
 # temperature, ...) automatically stops its old entries from matching.
+# Langfuse dashboard (latency, tokens, tool calls, every step of each chat). Start it with
+#   cd monitoring/langfuse && docker compose up -d      -> http://localhost:3300  (admin@local.dev / local-gpt-admin)
+# then set enabled: true. Texts are masked for secrets first; capture_content: false sends no text at all.
+langfuse:
+  enabled: true
+  host: http://localhost:3300
+  capture_content: true
+
 cache:
   enabled: true
   ttl_hours: 168                  # how long a normal answer is reused
@@ -145,7 +155,7 @@ models:
     top_p: 1.0
     enabled: false
   "llama3.2:3b":
-    tools: [web_search, fetch_url, ask_user]
+    tools: [web_search, fetch_url, ask_user, current_datetime, date_difference]
   "nomic-embed*":              # the response cache's embedding model: not a chat model, so keep it out of the dropdown
     enabled: false
   # --- disabling a model hides it from the UI and rejects requests to it ---

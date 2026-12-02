@@ -18,7 +18,8 @@ PATH = Path(os.getenv("LOCAL_GPT_PROMPTS") or Path(__file__).resolve().parents[2
 
 REQUIRED = {
     "": ["system", "hardened_note", "tools", "messages", "classifier"],
-    "messages": ["tool_blocked", "tool_denied_by_user", "tool_unavailable", "search_no_results", "untrusted_notice", "prompt_refusal", "identity"],
+    "messages": ["tool_blocked", "tool_denied_by_user", "tool_unavailable", "search_no_results", "untrusted_notice", "prompt_refusal", "identity",
+                 "model_unreachable", "model_timeout", "model_missing", "empty_answer", "generic_error"],
 }
 _cache: dict = {"mtime": None, "data": {}, "hash": ""}
 

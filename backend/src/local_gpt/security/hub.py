@@ -42,7 +42,19 @@ _state: dict = {}  # name -> "loading" | "ready" | "failed"
 _PLACEHOLDER = re.compile(r"<([A-Z][A-Z_]{2,})>")
 
 
+def _stop_loop_leak() -> None:
+    """Guardrails installs a fresh uvloop policy on every validation, which makes a new event loop (a kqueue plus a
+    directory handle) per call that is never closed: after a few thousand chats the server dies with "Too many open
+    files". Without uvloop it reuses one loop per thread instead."""
+    try:
+        from guardrails import validator_service
+        validator_service.uvloop = None
+    except Exception:
+        pass
+
+
 def _build(name: str, key=None):
+    _stop_loop_leak()
     if name == "pii":
         from guardrails_ai.detect_pii import DetectPII
         return Guard().use(DetectPII(pii_entities=list(key), on_fail="fix"))

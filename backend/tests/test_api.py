@@ -250,3 +250,4 @@ def test_hub_classifier_that_is_not_ready_changes_nothing(api, monkeypatch):
     set_security(classifier={"enabled": True, "backend": "hub"})
     monkeypatch.setattr(hub, "jailbreak_flag", lambda text, thr: None)
     assert "risk=low" in api().post("/api/chat", json=body("hello there")).text
+

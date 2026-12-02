@@ -32,8 +32,12 @@ MODEL_DEFAULTS: dict = {
                      "compare", "plan", "design", "algorithm", "optimize", "implement", "refactor",
                      "analyze", "step by step"],
     },
-    "tools": ["web_search", "fetch_url", "run_python", "ask_user"],
+    "tools": ["web_search", "fetch_url", "run_python", "ask_user", "current_datetime", "date_difference"],
     "max_steps": 8,
+    # Small models often answer "I have no real-time data" instead of searching. When the newest user message contains
+    # one of these words and web_search is enabled, the first step is a web_search (done by the app, not the model).
+    "force_search_keywords": ["right now", "today", "tonight", "currently", "latest", "news", "this week", "weather",
+                              "live score", "stock price", "current price", "whereabouts"],
 }
 # Response cache (see cache.py). Global, not per model.
 CACHE_DEFAULTS: dict = {
@@ -115,7 +119,9 @@ SECURITY_DEFAULTS: dict = {
     },
     "metrics": {"enabled": True},    # GET /metrics (Prometheus)
 }
-SERVER_DEFAULTS: dict = {"base_url": "http://localhost:11434", "default_model": "qwen3:8b"}
+SERVER_DEFAULTS: dict = {"base_url": "http://localhost:11434", "default_model": "qwen3:8b",
+                         "request_timeout_seconds": 120,
+                         "default_timezone": "Asia/Kolkata"}  # used by the date/time tool when the user names no zone  # max silence while waiting for the model (stuck runner -> clear error)
 
 _cache: dict = {"mtime": None, "raw": {}}
 
@@ -147,6 +153,23 @@ def server() -> dict:
     raw = _raw()
     out = {**SERVER_DEFAULTS, **{k: raw[k] for k in SERVER_DEFAULTS if raw.get(k) is not None}}
     out["base_url"] = str(out["base_url"]).rstrip("/").removesuffix("/v1")  # accept OpenAI-style URLs too
+    return out
+
+
+LANGFUSE_DEFAULTS: dict = {
+    "enabled": False,
+    "host": "http://localhost:3300",
+    "public_key": "pk-lf-local-gpt",     # the keys the bundled docker-compose creates; env LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY win
+    "secret_key": "sk-lf-local-gpt",
+    "capture_content": True,             # False = send only timings, token counts and tool names, not the text
+}
+
+
+def langfuse() -> dict:
+    raw = _raw().get("langfuse") or {}
+    out = {**LANGFUSE_DEFAULTS, **{k: v for k, v in raw.items() if k in LANGFUSE_DEFAULTS and v is not None}}
+    out["public_key"] = os.getenv("LANGFUSE_PUBLIC_KEY") or out["public_key"]
+    out["secret_key"] = os.getenv("LANGFUSE_SECRET_KEY") or out["secret_key"]
     return out
 
 

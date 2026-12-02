@@ -6,6 +6,8 @@ then the run resumes from its checkpoint.
 
 import logging
 import re
+import time
+import uuid
 from functools import lru_cache
 from collections.abc import Iterator
 
@@ -19,7 +21,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import tools_condition
 from langgraph.types import Command, interrupt
 
-from . import cache, config as settings, prompts
+from . import cache, config as settings, observability, prompts
 from .security import metrics, toolguard
 from .security.output import guard_stream
 from .security.ssrf import ToolDenied
@@ -74,17 +76,21 @@ def reasoning_for(model: str, messages: list, cfg: dict) -> bool | None:
 _SAMPLING = ("temperature", "top_p", "top_k", "repeat_penalty", "seed", "stop", "num_ctx", "num_predict")
 
 
+@lru_cache(maxsize=32)
+def _chat_ollama(model: str, base_url: str, reasoning: bool | None, keep_alive: str, options: tuple) -> ChatOllama:
+    """One client per distinct setting, reused across requests. Building a ChatOllama per request opened new HTTP
+    clients (and file handles) that were never closed, until the server ran out of them ("Too many open files")."""
+    t = float(settings.server()["request_timeout_seconds"])
+    return ChatOllama(model=model, base_url=base_url, reasoning=reasoning, keep_alive=keep_alive,
+                      client_kwargs={"timeout": httpx.Timeout(connect=5, read=t, write=30, pool=30)}, **dict(options))
+
+
 def build_llm(model: str, cfg: dict, reasoning: bool | None, **override):
     options = {k: cfg[k] for k in _SAMPLING if cfg.get(k) is not None} | override
     cap = settings.security()["limits"]["max_output_tokens"]  # hard ceiling per model call (thinking included)
     options["num_predict"] = min(options.get("num_predict") or cap, cap)
-    llm = ChatOllama(
-        model=model,
-        base_url=settings.server()["base_url"],
-        reasoning=reasoning,
-        keep_alive=cfg["keep_alive"],
-        **options,
-    )
+    llm = _chat_ollama(model, settings.server()["base_url"], reasoning, cfg["keep_alive"],
+                       tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in options.items())))
     # descriptions come from prompts.yaml; the docstrings in tools/ are only developer notes
     tools = [t.model_copy(update={"description": prompts.tool_description(t.name) or t.description})
              for t in TOOLS if t.name in cfg["tools"]]
@@ -95,14 +101,68 @@ def system_prompt(cfg: dict) -> str:
     return (cfg["system_prompt"] or prompts.get("system")) + prompts.get("messages.identity")
 
 
+_TIME_QUESTION = re.compile(
+    r"\b(what('?s| is| was)? (the )?(current )?(time|date|day)\b|(current|todays?|today's) (time|date)\b|"
+    r"what time\b|time (is it|now|right now)|what day (is|of)|which day|today'?s date|date today|"
+    r"what('s| is) the (date|time))", re.I)
+
+
+def _forced_search(messages: list, cfg: dict) -> AIMessage | None:
+    """First step of a turn about something current: search the web ourselves instead of trusting a small model to."""
+    words = cfg.get("force_search_keywords") or []
+    last = messages[-1] if messages else None
+    if "current_datetime" in cfg["tools"] and isinstance(last, HumanMessage) and isinstance(last.content, str) \
+            and _TIME_QUESTION.search(last.content):
+        from .tools import clock
+        args = {"timezone": clock.zone_in(last.content)} if clock.zone_in(last.content) else {}
+        call = {"name": "current_datetime", "args": args, "id": f"forced-{uuid.uuid4().hex[:12]}", "type": "tool_call"}
+        return AIMessage(content="", tool_calls=[call])
+    if "web_search" not in cfg["tools"] or not words or not isinstance(last, HumanMessage) or not isinstance(last.content, str):
+        return None
+    if not re.search(r"\b(" + "|".join(re.escape(w) for w in words) + r")\b", last.content, re.I):
+        return None
+    query = re.sub(r"\s+", " ", last.content).strip()[:300]
+    call = {"name": "web_search", "args": {"query": query}, "id": f"forced-{uuid.uuid4().hex[:12]}", "type": "tool_call"}
+    return AIMessage(content="", tool_calls=[call])
+
+
+def _invoke(llm, messages: list) -> AIMessage:
+    """One model call that survives the usual hiccups: a refused connection is retried (Ollama restarting), and an
+    answer with no text and no tool call is retried once, then replaced by a polite request to rephrase."""
+    down = empty = 0
+    while True:
+        try:
+            msg = llm.invoke(messages)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            down += 1
+            if down > 2:
+                raise
+            log.warning("model server not reachable, retrying (%d/2)", down)
+            time.sleep(1.5 * down)
+            continue
+        if isinstance(msg, AIMessage) and not msg.tool_calls and not _text(msg).strip():
+            empty += 1
+            log.warning("model returned an empty answer (attempt %d)", empty)
+            if empty < 2:
+                continue
+            return AIMessage(content=prompts.get("messages.empty_answer"))
+        return msg
+
+
+def _text(msg) -> str:
+    return msg.content if isinstance(msg.content, str) else "".join(p.get("text", "") for p in msg.content if isinstance(p, dict))
+
+
 def agent_node(state: MessagesState, config: RunnableConfig) -> dict:
     model = config["configurable"].get("model") or settings.default_model()
     cfg = settings.model_config(model)
+    if (forced := _forced_search(state["messages"], cfg)):
+        return {"messages": [forced]}
     llm = build_llm(model, cfg, reasoning_for(model, state["messages"], cfg))
     system = system_prompt(cfg)
     if config["configurable"].get("hardened"):  # the input guard found the user's message suspicious
         system += prompts.get("hardened_note")
-    return {"messages": [llm.invoke([SystemMessage(system), *state["messages"]])]}
+    return {"messages": [_invoke(llm, [SystemMessage(system), *state["messages"]])]}
 
 
 def warm_up(model: str) -> None:
@@ -282,8 +342,12 @@ def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, 
                hardened: bool = False) -> Iterator[dict]:
     max_steps = int(mcfg["max_steps"])
     cfg = {"configurable": {"thread_id": thread_id, "model": model, "hardened": hardened}, "recursion_limit": max_steps * 2 + 1}
+    cbs, meta = observability.callbacks(thread_id, model)
+    if cbs:
+        cfg.update(callbacks=cbs, metadata=meta, run_name="chat")
     inp = Command(resume=resume) if resume is not None else {"messages": [_to_lc(m) for m in messages or []]}
     asked = False
+    streamed = False
     splitter = ThinkSplitter()
     try:
         for mode, data in graph.stream(inp, cfg, stream_mode=["messages", "updates"]):
@@ -294,6 +358,7 @@ def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, 
                 if thought := chunk.additional_kwargs.get("reasoning_content"):
                     yield {"type": "reasoning", "text": thought}
                 if isinstance(chunk.content, str) and chunk.content:
+                    streamed = True
                     for kind, text in splitter.feed(chunk.content):
                         yield {"type": kind, "text": text}
             elif "__interrupt__" in data:
@@ -302,6 +367,10 @@ def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, 
             elif "agent" in data:
                 for kind, text in splitter.flush():
                     yield {"type": kind, "text": text}
+                last = data["agent"]["messages"][-1]
+                if not streamed and not last.tool_calls and _text(last).strip():
+                    yield {"type": "token", "text": _text(last)}  # a reply that was not streamed (e.g. the empty-answer notice)
+                streamed = False
                 for tc in data["agent"]["messages"][-1].tool_calls:
                     if tc["name"] != "ask_user":
                         yield {"type": "tool_call", "id": tc["id"], "name": tc["name"], "args": tc["args"]}
@@ -314,5 +383,7 @@ def _run_graph(thread_id: str, messages: list[dict] | None, resume: str | None, 
     finally:
         if not asked:  # turn finished (or was aborted): free its checkpoint
             graph.checkpointer.delete_thread(thread_id)
+        if cbs:
+            observability.flush()
     if not asked:
         yield {"type": "done"}

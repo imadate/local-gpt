@@ -174,12 +174,32 @@ def chat(request: Request, req: ChatRequest, user: str = Depends(gate)):
                 yield f"data: {json.dumps(ev)}\n\n"
         except Exception as e:
             outcome = "error"
-            log.exception("chat failed")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Something went wrong while generating the answer.'})}\n\n"
+            msg = _friendly_error(e, req.model or config.default_model())
+            yield f"data: {json.dumps({'type': 'error', 'message': msg})}\n\n"
         finally:
             metrics.request_seconds.labels(outcome).observe(time.perf_counter() - t0)
 
     return StreamingResponse(events(), media_type="text/event-stream")
+
+
+def _friendly_error(e: Exception, model: str) -> str:
+    """Turn a failure into one clear sentence for the user; the technical detail goes to the log."""
+    import httpx
+    try:
+        from ollama import ResponseError
+    except Exception:  # pragma: no cover
+        ResponseError = ()
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) or "Connection refused" in str(e):
+        log.error("chat failed: Ollama is not reachable (%s)", e)
+        return prompts.get("messages.model_unreachable")
+    if isinstance(e, httpx.TimeoutException):
+        log.error("chat failed: the model stopped responding (%s)", e)
+        return prompts.get("messages.model_timeout")
+    if ResponseError and isinstance(e, ResponseError) and getattr(e, "status_code", 0) == 404:
+        log.error("chat failed: model not found (%s)", e)
+        return prompts.get("messages.model_missing").format(model=model)
+    log.exception("chat failed")
+    return prompts.get("messages.generic_error")
 
 
 @app.get("/metrics")

@@ -314,3 +314,67 @@ def test_tool_call_cannot_carry_the_protected_prompt():
     protected = " ".join(leak._protected_texts())
     with pytest.raises(ToolDenied):
         toolguard.check_call("run_python", {"code": f"x = '''{protected}'''\nprint(x)"})
+
+
+class _FakeLLM:
+    def __init__(self, *replies):
+        self.replies, self.calls = list(replies), 0
+
+    def invoke(self, _messages):
+        self.calls += 1
+        r = self.replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def test_model_call_retries_a_refused_connection_and_an_empty_answer(monkeypatch):
+    import httpx
+    from langchain_core.messages import AIMessage
+    from local_gpt import agent
+    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    llm = _FakeLLM(httpx.ConnectError("refused"), AIMessage(content=""), AIMessage(content="hello"))
+    assert agent._invoke(llm, []).content == "hello" and llm.calls == 3
+
+
+def test_empty_answers_end_in_a_polite_message_and_persistent_outage_raises(monkeypatch):
+    import httpx
+    import pytest
+    from langchain_core.messages import AIMessage
+    from local_gpt import agent, prompts
+    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    assert agent._invoke(_FakeLLM(AIMessage(content=""), AIMessage(content="  ")), []).content == prompts.get("messages.empty_answer")
+    with pytest.raises(httpx.ConnectError):
+        agent._invoke(_FakeLLM(*[httpx.ConnectError("x")] * 3), [])
+
+
+def test_errors_become_one_clear_sentence():
+    import httpx
+    from local_gpt import prompts
+    from local_gpt.server import _friendly_error
+    assert _friendly_error(httpx.ConnectError("Connection refused"), "m") == prompts.get("messages.model_unreachable")
+    assert _friendly_error(httpx.ReadTimeout("slow"), "m") == prompts.get("messages.model_timeout")
+    assert _friendly_error(ValueError("boom"), "m") == prompts.get("messages.generic_error")
+
+
+def test_clock_tool_uses_the_configured_zone_and_understands_names():
+    from datetime import datetime, timedelta
+    from local_gpt.tools import BY_NAME, clock
+    out = BY_NAME["current_datetime"].invoke({})
+    assert "Asia/Kolkata" in out and "+05:30" in out
+    assert "America/New_York" in BY_NAME["current_datetime"].invoke({"timezone": "new york"})
+    assert BY_NAME["current_datetime"].invoke({"timezone": "Mars/Base"}).startswith("Error: unknown time zone")
+    ten = BY_NAME["current_datetime"].invoke({"days_offset": 10})
+    assert (datetime.now() + timedelta(days=10)).strftime("%d %B %Y") in ten or "from now" in ten
+    assert clock.zone_in("what time is it in Tokyo?") == "Asia/Tokyo" and clock.zone_in("what time is it") == ""
+    assert "day(s) later" in BY_NAME["date_difference"].invoke({"start": "2020-01-01", "end": "2020-01-31"})
+
+
+def test_time_questions_call_the_clock_not_the_web_or_the_model():
+    from langchain_core.messages import HumanMessage
+    from local_gpt import agent, config
+    cfg = config.model_config("qwen3:8b")
+    for q in ["What time is it now?", "what's the date today", "what is the time in London", "what day is it"]:
+        assert agent._forced_search([HumanMessage(q)], cfg).tool_calls[0]["name"] == "current_datetime", q
+    assert agent._forced_search([HumanMessage("explain time dilation")], cfg) is None
+    assert agent._forced_search([HumanMessage("who won the match today")], cfg).tool_calls[0]["name"] == "web_search"
